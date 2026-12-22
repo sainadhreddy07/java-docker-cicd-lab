@@ -1,0 +1,13 @@
+services:
+  hello-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: hello-api:1.0.0
+    container_name: hello-api
+    ports:
+      - "8080:8080"
+    environment:
+      APP_MESSAGE: "Hello from Docker Compose"
+      SERVER_PORT: "8080"
+    restart: unless-stopped
