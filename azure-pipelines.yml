@@ -14,7 +14,7 @@ pool:
 variables:
   imageRepository: hello-api
   dockerRegistryServiceConnection: dockerhub-connection
-  dockerHubNamespace: REPLACE_WITH_DOCKERHUB_USERNAME
+  dockerHubNamespace: admin
   dockerfilePath: $(Build.SourcesDirectory)/Dockerfile
   tag: $(Build.BuildId)
 
