@@ -1,0 +1,89 @@
+trigger:
+  branches:
+    include:
+      - main
+
+pr:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  imageRepository: hello-api
+  acrName: acrlabjavadep   # globally unique, letters and numbers only
+  resourceGroup: rg-java-dep-lab
+  location: centralindia
+  environmentName: containerappenv
+  appName: hello-api
+  identityName: id-hello-api
+  tag: $(Build.BuildId)
+
+steps:
+  - task: JavaToolInstaller@0
+    displayName: Use Java 17
+    inputs:
+      versionSpec: '17'
+      jdkArchitectureOption: 'x64'
+      jdkSourceOption: 'PreInstalled'
+
+  - script: |
+      mvn -B clean verify
+    displayName: Build and test Java application
+
+  - task: PublishBuildArtifacts@1
+    displayName: Publish JAR build artifact
+    inputs:
+      PathtoPublish: '$(Build.SourcesDirectory)/target/hello-api-1.0.0.jar'
+      ArtifactName: 'hello-api-jar'
+      publishLocation: 'Container'
+
+  # ACR builds the image from the Dockerfile and stores it.
+  - task: AzureCLI@2
+    displayName: Build and push image in ACR
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    inputs:
+      azureSubscription: 'azure-connection'
+      scriptType: bash
+      scriptLocation: inlineScript
+      workingDirectory: '$(Build.SourcesDirectory)'
+      inlineScript: |
+        set -euo pipefail
+        az acr build --registry $(acrName) \
+          --image $(imageRepository):$(tag) --image $(imageRepository):latest .
+
+  - task: AzureCLI@2
+    displayName: Deploy to Azure Container Apps
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    inputs:
+      azureSubscription: 'azure-connection'
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: |
+        set -euo pipefail
+        az extension add --name containerapp --upgrade
+
+        IMAGE=$(acrName).azurecr.io/$(imageRepository):$(tag)
+        IDENTITY_ID=$(az identity show --name $(identityName) \
+          --resource-group $(resourceGroup) --query id -o tsv)
+
+        if ! az containerapp env show --name $(environmentName) --resource-group $(resourceGroup) >/dev/null 2>&1; then
+          az containerapp env create --name $(environmentName) \
+            --resource-group $(resourceGroup) --location $(location)
+        fi
+
+        if az containerapp show --name $(appName) --resource-group $(resourceGroup) >/dev/null 2>&1; then
+          az containerapp update --name $(appName) --resource-group $(resourceGroup) --image $IMAGE
+        else
+          az containerapp create --name $(appName) --resource-group $(resourceGroup) \
+            --environment $(environmentName) --image $IMAGE \
+            --user-assigned "$IDENTITY_ID" \
+            --registry-server $(acrName).azurecr.io --registry-identity "$IDENTITY_ID" \
+            --target-port 8080 --ingress external --min-replicas 0 --max-replicas 1
+        fi
+
+        FQDN=$(az containerapp show --name $(appName) --resource-group $(resourceGroup) \
+          --query properties.configuration.ingress.fqdn -o tsv)
+        curl --fail --retry 10 --retry-delay 6 --retry-all-errors "https://$FQDN/api/health"
